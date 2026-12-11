@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="uz"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mafiya</title>
+<style>
+:root{--bg:#14111f;--card:#1f1a30;--tx:#eee8f7;--mu:#958cab;--ac:#e8b04a;--red:#e0524c;--bd:#352d4d}
+*{box-sizing:border-box}
+body{margin:0;font-family:"Trebuchet MS",system-ui,sans-serif;color:var(--tx);min-height:100vh;
+  background:radial-gradient(circle at 50% -20%,#2c2350,var(--bg) 60%) fixed}
+body.day{--bg:#241c12;--card:#352a1d;--bd:#5a4a35;background:radial-gradient(circle at 50% -20%,#8a6428,var(--bg) 60%) fixed}
+main{max-width:480px;margin:auto;padding:16px}
+h1{font-family:Georgia,serif;font-size:2.1em;margin:.2em 0;color:var(--ac)}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px;margin:10px 0;animation:in .4s}
+@keyframes in{from{opacity:0;transform:translateY(8px)}}
+input,button{font:inherit;padding:11px;border-radius:9px;border:1px solid var(--bd);background:var(--bg);color:var(--tx)}
+.w{width:100%;margin:4px 0}
+button{background:var(--ac);color:#1a1626;border:0;font-weight:700;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+.mu{color:var(--mu);font-size:.88em}
+.bar{display:flex;justify-content:space-between;align-items:center}
+.tm{font-size:1.6em;font-weight:700;color:var(--ac)}
+.tm.low{color:var(--red);animation:pulse .5s infinite alternate}
+@keyframes pulse{to{transform:scale(1.2)}}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.pl{background:none;border:2px solid transparent;color:var(--tx);padding:4px;font-weight:400;font-size:.8em;transition:transform .2s}
+.pl:not(:disabled):hover{transform:scale(1.08)}
+.pl:disabled{opacity:1}
+.pl.sel{border-color:var(--ac)}
+.pl.dead{opacity:.35;filter:grayscale(1)}
+.av{width:48px;height:48px;border-radius:50%;margin:auto;display:grid;place-items:center;font-size:1.3em;font-weight:700;color:#fff}
+.flip{perspective:600px;height:130px;cursor:pointer;margin:10px 0}
+.in{position:relative;height:100%;transition:transform .6s;transform-style:preserve-3d}
+.flip.on .in{transform:rotateY(180deg)}
+.f,.b{position:absolute;inset:0;backface-visibility:hidden;border-radius:14px;display:grid;place-items:center;text-align:center;border:1px solid var(--bd)}
+.f{background:repeating-linear-gradient(45deg,#2a2342 0 10px,#241d3a 10px 20px);font-size:1.1em}
+.b{background:var(--card);transform:rotateY(180deg);font-family:Georgia,serif;font-size:1.6em;color:var(--red)}
+#msgs{height:160px;overflow-y:auto;font-size:.9em;margin:6px 0}
+.mf{color:var(--red)}
+.row{display:flex;gap:6px}.row input{flex:1;min-width:0}
+</style></head>
+<body><main id="app"></main>
+<script>
+const R={mafia:'🔪 Mafiya',doktor:'💉 Doktor',komissar:'🕵️ Komissar',tinch:'🏠 Tinch aholi'};
+const TIME={night:30,day:60}; // har bosqich necha soniya
+const $=id=>document.getElementById(id), app=$('app');
+let peer,conn,isHost=false,G=null,conns={},view=null,built=false,flipped=false,endAt=0,last={},ac;
+const h=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const val=id=>$(id).value.trim();
+const color=s=>'hsl('+[...s].reduce((a,c)=>a+c.charCodeAt(0)*37,0)%360+',55%,45%)';
+const card=x=>`<div class="card">${x}</div>`;
+
+// ===== Ovoz effektlari (WebAudio) =====
+function beep(f,d=.3){try{ac=ac||new AudioContext();const o=ac.createOscillator(),g=ac.createGain();
+  o.frequency.value=f;g.gain.setValueAtTime(.2,ac.currentTime);g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+d);
+  o.connect(g).connect(ac.destination);o.start();o.stop(ac.currentTime+d)}catch(e){}}
+
+// ===== Bosh sahifa =====
+function home(err){
+  built=false;
+  app.innerHTML=`<h1>🎭 Mafiya</h1><div class="card">
+  <input class="w" id="nm" placeholder="Ismingiz" maxlength="14">
+  <button class="w" onclick="create()">Xona yaratish</button>
+  <p class="mu">yoki do'stingiz xonasiga kiring:</p>
+  <input class="w" id="cd" placeholder="Xona kodi (4 raqam)" inputmode="numeric" maxlength="4">
+  <button class="w" onclick="join()">Qo'shilish</button>
+  <p style="color:var(--red)">${err||''}</p></div>`;
+}
+
+// ===== Xona yaratish (host) =====
+function create(){
+  if(!window.Peer) return home(LOADERR);
+  const n=val('nm'); if(!n) return home('Ismingizni yozing');
+  beep(440,.1);
+  const code=String(Math.floor(1000+Math.random()*9000));
+  isHost=true; peer=new Peer('ibrat-mafia-'+code);
+  peer.on('open',()=>{G={code,phase:'lobby',players:[{id:'host',name:n,alive:true}],log:[],act:{},votes:{},info:{},chat:[],end:0};
+    setInterval(tick,1000); sync()});
+  peer.on('connection',c=>{c.on('data',d=>handle(c.peer,d,c));c.on('close',()=>delete conns[c.peer])});
+  peer.on('error',e=>home('Xato: '+e.type));
+}
+
+// ===== Xonaga qo'shilish =====
+function join(){
+  if(!window.Peer) return home(LOADERR);
+  const n=val('nm'),code=val('cd'); if(!n||!code) return home('Ism va kodni yozing');
+  beep(440,.1); peer=new Peer();
+  peer.on('open',()=>{
+    conn=peer.connect('ibrat-mafia-'+code);
+    conn.on('open',()=>conn.send({t:'join',name:n}));
+    conn.on('data',d=>{view=d;draw()});
+    conn.on('close',()=>home('Aloqa uzildi'));
+  });
+  peer.on('error',e=>home(e.type=='peer-unavailable'?'Bunday xona topilmadi':'Xato: '+e.type));
+}
+function send(m){isHost?handle('host',m):conn.send(m)}
+
+// ===== O'yin mantig'i (faqat host'da) =====
+const P=id=>G.players.find(p=>p.id==id);
+const alive=()=>G.players.filter(p=>p.alive);
+
+function handle(id,m,c){
+  if(m.t=='join'){
+    if(G.phase!='lobby'||G.players.length>=12) return;
+    conns[id]=c; G.players.push({id,name:String(m.name).slice(0,14),alive:true});
+  }
+  const p=P(id); if(!p) return;
+  if(m.t=='start'&&id=='host'&&G.phase=='lobby'&&G.players.length>=4) start();
+  if(m.t=='act'&&p.alive&&P(m.target)&&P(m.target).alive){
+    if(G.phase=='night'&&p.role!='tinch'&&G.act[id]===undefined){
+      G.act[id]=m.target;
+      if(p.role=='komissar'){const t=P(m.target);G.info[id]=t.name+(t.role=='mafia'?' — MAFIYA!':' — mafiya emas')}
+      if(alive().filter(p=>p.role!='tinch').every(p=>G.act[p.id]!==undefined)) endNight();
+    } else if(G.phase=='day'&&G.votes[id]===undefined){
+      G.votes[id]=m.target;
+      if(alive().every(p=>G.votes[p.id]!==undefined)) endDay();
+    }
+  }
+  if(m.t=='chat'&&p.alive){
+    const t=String(m.text).trim().slice(0,200), maf=G.phase=='night';
+    if(t&&(!maf||p.role=='mafia')){G.chat.push({n:p.name,t,maf});G.chat=G.chat.slice(-40)}
+  }
+  if(m.t=='again'&&id=='host'){G.phase='lobby';G.chat=[];G.players.forEach(p=>{p.alive=true;delete p.role})}
+  sync();
+}
+
+function start(){
+  const n=G.players.length,roles=[];
+  for(let i=0;i<Math.max(1,Math.floor(n/4));i++) roles.push('mafia');
+  roles.push('doktor'); if(n>=5) roles.push('komissar');
+  while(roles.length<n) roles.push('tinch');
+  roles.sort(()=>Math.random()-.5);
+  G.players.forEach((p,i)=>{p.role=roles[i];p.alive=true});
+  G.log=["O'yin boshlandi. Tun tushdi... 🌙"]; G.chat=[]; night();
+}
+function night(){G.phase='night';G.act={};G.info={};G.end=Date.now()+TIME.night*1000}
+function tick(){
+  if((G.phase=='night'||G.phase=='day')&&Date.now()>G.end){G.phase=='night'?endNight():endDay();sync()}
+}
+
+// eng ko'p tanlangan (teng bo'lsa — hech kim)
+function eng(arr){
+  const c={}; arr.forEach(x=>{if(x)c[x]=(c[x]||0)+1});
+  const s=Object.entries(c).sort((a,b)=>b[1]-a[1]);
+  if(!s.length||(s[1]&&s[1][1]==s[0][1])) return null;
+  return s[0][0];
+}
+
+function endNight(){
+  const target=eng(alive().filter(p=>p.role=='mafia').map(p=>G.act[p.id]));
+  const doc=alive().find(p=>p.role=='doktor');
+  if(target&&target!=(doc&&G.act[doc.id])){P(target).alive=false;G.log.push('☠️ Tunda '+P(target).name+" o'ldirildi.")}
+  else G.log.push("🌅 Tunda hech kim o'lmadi.");
+  G.phase='day'; G.votes={}; G.end=Date.now()+TIME.day*1000;
+  win();
+}
+function endDay(){
+  const t=eng(Object.values(G.votes));
+  if(t){P(t).alive=false;G.log.push('⚖️ '+P(t).name+' chiqarildi. U '+R[P(t).role]+' edi.')}
+  else G.log.push('⚖️ Hech kim chiqarilmadi.');
+  if(!win()){G.log.push('Tun tushdi... 🌙');night()}
+}
+function win(){
+  const a=alive(),m=a.filter(p=>p.role=='mafia').length; let w=null;
+  if(!m) w='🎉 Tinch aholi yutdi!'; else if(m>=a.length-m) w='🔪 Mafiya yutdi!';
+  if(w){G.phase='over';G.log.push(w)}
+  return w;
+}
+
+// Har bir o'yinchi faqat o'ziga kerakli ma'lumotni oladi (rollar yashirin)
+function viewFor(id){
+  const me=P(id),over=G.phase=='over';
+  return{code:G.code,phase:G.phase,host:id=='host',log:G.log.slice(-5),info:G.info[id]||'',left:G.end-Date.now(),
+    me:{name:me.name,role:me.role,alive:me.alive},
+    myVote:G.phase=='night'?G.act[id]:G.votes[id],
+    acted:(G.phase=='night'?G.act[id]:G.votes[id])!==undefined,
+    chat:G.chat.filter(c=>!c.maf||me.role=='mafia'||over).slice(-30),
+    players:G.players.map(p=>({id:p.id,name:p.name,alive:p.alive,
+      role:(over||(me.role=='mafia'&&p.role=='mafia'))?p.role:null}))};
+}
+function sync(){
+  for(const id in conns) try{conns[id].send(viewFor(id))}catch(e){}
+  view=viewFor('host'); draw();
+}
+
+// ===== Ekranni chizish =====
+function grid(v,can){
+  return '<div class="grid">'+v.players.map(p=>`<button class="pl ${p.alive?'':'dead'} ${v.myVote==p.id?'sel':''}"
+    ${can&&p.alive?'':'disabled'} onclick="send({t:'act',target:'${p.id}'})">
+    <div class="av" style="background:${color(p.name)}">${p.alive?h(p.name[0].toUpperCase()):'💀'}</div>
+    ${h(p.name)}${p.role?'<br><small>'+R[p.role]+'</small>':''}</button>`).join('')+'</div>';
+}
+function draw(){
+  const v=view,me=v.me;
+  if(!built){
+    app.innerHTML=`<div class="bar"><h1>🎭 Mafiya</h1><span class="mu">Kod: <b style="color:var(--ac);font-size:1.4em">${v.code}</b></span></div>
+    <div id="top"></div>
+    <div class="card"><b>💬 Chat</b><div id="msgs"></div>
+    <div class="row"><input id="msg" maxlength="200" onkeydown="if(event.key=='Enter')say()"><button onclick="say()">➤</button></div></div>`;
+    built=true;
+  }
+  // ovozlar va bosqich almashishi
+  if(last.phase&&last.phase!=v.phase){beep(v.phase=='night'?220:v.phase=='day'?660:880,.6);if(v.phase=='lobby')flipped=false}
+  const lg=v.log.join('|'); if(last.log&&lg!=last.log&&/☠️|⚖️ \S/.test(v.log[v.log.length-1]+v.log[v.log.length-2]))beep(110,.7);
+  if(last.chat!==undefined&&v.chat.length>last.chat)beep(990,.08);
+  last={phase:v.phase,log:lg,chat:v.chat.length};
+  document.body.className=v.phase=='day'?'day':'';
+  endAt=Date.now()+v.left;
+
+  let s='';
+  if(v.phase=='lobby'){
+    s+=card(`<b>O'yinchilar (${v.players.length}/12)</b><p></p>`+grid(v,false));
+    s+=v.host?`<button class="w" onclick="send({t:'start'})" ${v.players.length<4?'disabled':''}>Boshlash (kamida 4 kishi)</button>`
+             :card('<span class="mu">Xona egasi o\'yinni boshlashini kuting...</span>');
+  } else {
+    s+=`<div class="flip ${flipped?'on':''}" onclick="flipped=!flipped;this.classList.toggle('on')"><div class="in">
+      <div class="f"><div>🃏<br><span class="mu">Rolingizni ko'rish uchun bosing</span></div></div>
+      <div class="b"><div>${R[me.role]}${me.alive?'':"<br><small>💀 Siz o'ldingiz</small>"}</div></div></div></div>`;
+    if(v.info) s+=card('🔍 '+h(v.info));
+    const can=me.alive&&!v.acted&&(v.phase=='day'||(v.phase=='night'&&me.role!='tinch'));
+    const q={mafia:"Kimni o'ldirasiz?",doktor:'Kimni davolaysiz?',komissar:'Kimni tekshirasiz?',tinch:'Uxlang... boshqalar harakat qilmoqda 😴'};
+    const title=v.phase=='night'?'🌙 Tun':v.phase=='day'?'☀️ Kun — kimni chiqaramiz?':"🏁 O'yin tugadi";
+    s+=card(`<div class="bar"><b>${title}</b><span class="tm" id="tm"></span></div>
+      ${v.phase=='night'&&me.alive?'<p class="mu">'+q[me.role]+'</p>':'<p></p>'}`+grid(v,can)
+      +(v.acted&&v.phase!='over'?'<p class="mu">✅ Tanlovingiz qabul qilindi</p>':''));
+    s+=card(v.log.map(l=>'<div>'+h(l)+'</div>').join(''));
+    if(v.phase=='over'&&v.host) s+=`<button class="w" onclick="send({t:'again'})">Yangi o'yin</button>`;
+  }
+  $('top').innerHTML=s;
+
+  const box=$('msgs');
+  box.innerHTML=v.chat.map(c=>`<div class="${c.maf?'mf':''}"><b>${h(c.n)}:</b> ${h(c.t)}</div>`).join('')||'<span class="mu">Hali xabar yo\'q</span>';
+  box.scrollTop=1e9;
+  const inp=$('msg'); inp.disabled=!me.alive||(v.phase=='night'&&me.role!='mafia');
+  inp.placeholder=inp.disabled?'Hozir yoza olmaysiz':v.phase=='night'?'🔪 Mafiya yashirin chati...':'Xabar yozing...';
+}
+function say(){const i=$('msg');if(i.value.trim()){send({t:'chat',text:i.value});i.value=''}}
+
+// Taymerni har yarim soniyada yangilash
+setInterval(()=>{
+  const t=$('tm'); if(!t||!view) return;
+  if(view.phase=='over'){t.textContent='';return}
+  const s=Math.max(0,Math.ceil((endAt-Date.now())/1000));
+  if(t.textContent!=s&&s<=5&&s>0)beep(1200,.05);
+  t.textContent=s; t.className='tm'+(s<=10?' low':'');
+},500);
+
+// ===== PeerJS kutubxonasini yuklash (bir nechta manbadan) =====
+const LOADERR="PeerJS kutubxonasi yuklanmadi. Internetni tekshirib, sahifani yangilang.";
+const CDNS=['https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js',
+  'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js',
+  'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js'];
+function loadPeer(i){
+  if(i>=CDNS.length) return home(LOADERR);
+  const sc=document.createElement('script'); sc.src=CDNS[i];
+  sc.onerror=()=>loadPeer(i+1); document.head.appendChild(sc);
+}
+home();
+loadPeer(0);
+</script>
+</body></html>
